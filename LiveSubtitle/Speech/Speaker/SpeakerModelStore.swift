@@ -70,11 +70,11 @@ struct CampPlusModels: @unchecked Sendable {
     let embedder: MLModel
 
     static func load(from directory: URL) throws -> CampPlusModels {
-        // CAM++ 的时间维是动态长度，神经引擎不支持；模型很小，CPU/GPU 足够快（几秒的音频只要几毫秒）。
+        // CAM++ 的时间维是动态长度，神经引擎不支持。只用 CPU：锁屏后 App 在后台继续录音，
+        // iOS 不允许后台提交 GPU 任务，用 GPU 会在锁屏转写时出错甚至崩溃。模型很小，CPU 足够快。
         let cpu = MLModelConfiguration()
         cpu.computeUnits = .cpuOnly
-        let gpu = MLModelConfiguration()
-        gpu.computeUnits = .cpuAndGPU
+        let gpu = cpu
         return CampPlusModels(
             preprocessor: try MLModel(
                 contentsOf: directory.appendingPathComponent("\(CampPlusDownloader.preprocessorName).mlmodelc"),
