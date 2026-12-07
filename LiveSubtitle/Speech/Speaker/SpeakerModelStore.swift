@@ -70,8 +70,11 @@ struct CampPlusModels: @unchecked Sendable {
     let embedder: MLModel
 
     static func load(from directory: URL) throws -> CampPlusModels {
-        // CAM++ 的时间维是动态长度，神经引擎不支持。只用 CPU：锁屏后 App 在后台继续录音，
-        // iOS 不允许后台提交 GPU 任务，用 GPU 会在锁屏转写时出错甚至崩溃。模型很小，CPU 足够快。
+        // 只用 CPU：
+        // - 锁屏后 App 在后台继续录音，iOS 不允许后台提交 GPU 任务，用 GPU 会出错甚至崩溃；
+        // - 这版模型是 FP32，神经引擎只算 FP16，上游说明 FP16 版在部分长度上声纹会错乱。
+        //   要上神经引擎得先用评测工具（bench/）对比 FP16 和 FP32 的声纹一致性。
+        // 输入已固定为 1.5 秒窗口（见 CampPlusEmbedder），每句最多 3 次推理，7.2M 参数的模型在 CPU 上很省。
         let cpu = MLModelConfiguration()
         cpu.computeUnits = .cpuOnly
         let gpu = cpu

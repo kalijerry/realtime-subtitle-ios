@@ -1,0 +1,89 @@
+name: Bench
+
+# 评测：用 App 同一份 Swift 代码，在 AliMeeting 中文会议评测集上跑说话人区分和转写，
+# 输出 DER / CER / 耗时 / 峰值内存。结果显示在这次运行的 Summary 页，并附在 artifact 里。
+# 改到语音相关代码或评测工具时自动跑，也可以在 Actions 页手动触发。
+on:
+  pull_request:
+    paths:
+      - "LiveSubtitle/Speech/**"
+      - "LiveSubtitle/Model/VoiceVector.swift"
+      - "LiveSubtitle/Model/TranscriptSegment.swift"
+      - "bench/**"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "每场会议截取前几分钟"
+        default: "10"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: 中文会议评测
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      MINUTES: ${{ inputs.minutes || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选用最新 Xcode
+        run: |
+          LATEST=$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          sudo xcode-select -s "$LATEST"
+          xcodebuild -version
+
+      # 内嵌 Info.plist 给命令行工具一个 bundle id：SpeechTranscriber 的语言模型按 App 订阅，没有 bundle id 会报 not subscribed
+      - name: 编译 subtitle-bench（与 App 共用源码）
+        run: |
+          mkdir -p build
+          xcrun swiftc -O -parse-as-library \
+            -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
+            -target arm64-apple-macos26.0 \
+            bench/SubtitleBench/SubtitleBench.swift \
+            LiveSubtitle/Speech/Speaker/CampPlusEmbedder.swift \
+            LiveSubtitle/Speech/Speaker/SpeakerDiarizer.swift \
+            LiveSubtitle/Speech/Speaker/SpeakerModelStore.swift \
+            LiveSubtitle/Model/VoiceVector.swift \
+            LiveSubtitle/Model/TranscriptSegment.swift \
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker bench/SubtitleBench/Info.plist \
+            -o build/subtitle-bench
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装打分工具
+        run: pip install -r bench/requirements.txt
+
+      - name: 缓存评测数据
+        uses: actions/cache@v4
+        with:
+          path: bench/data
+          key: alimeeting-eval-far0-${{ env.MINUTES }}min-v1
+
+      - name: 缓存声纹模型
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/SpeakerModels
+          key: campplus-${{ hashFiles('LiveSubtitle/Speech/Speaker/SpeakerModelStore.swift') }}
+
+      - name: 准备数据（首次约 3.4 GB 下载，之后走缓存）
+        run: python bench/run_bench.py prepare --data bench/data --minutes "$MINUTES"
+
+      - name: 下载声纹模型
+        run: build/subtitle-bench models
+
+      - name: 跑分
+        run: python bench/run_bench.py run --data bench/data --bin build/subtitle-bench --out bench/out
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench/out
