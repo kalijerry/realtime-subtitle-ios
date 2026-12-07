@@ -47,6 +47,7 @@ jobs:
             bench/SubtitleBench/SubtitleBench.swift \
             LiveSubtitle/Speech/Speaker/CampPlusEmbedder.swift \
             LiveSubtitle/Speech/Speaker/SpeakerDiarizer.swift \
+            LiveSubtitle/Speech/Speaker/SpeakerReclusterer.swift \
             LiveSubtitle/Speech/Speaker/SpeakerModelStore.swift \
             LiveSubtitle/Model/VoiceVector.swift \
             LiveSubtitle/Model/TranscriptSegment.swift \

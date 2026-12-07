@@ -76,6 +76,7 @@ struct SubtitleBench {
         await diarizer.reset(library: [])
 
         let rate = Double(CampPlusEmbedder.sampleRate)
+        let ids = segments.map { _ in UUID() }
         var windows = 0
         var embedSeconds = 0.0
         var slowest = 0.0
@@ -105,6 +106,20 @@ struct SubtitleBench {
             segments[i].embedding = assignment.embedding
         }
 
+        // 停止后的整体重聚类（与 App 的 LiveTranscriber.reclusterSpeakers 相同）
+        let items = segments.enumerated().map { index, s in
+            SpeakerReclusterer.Item(id: ids[index], seconds: s.end - s.start, embedding: s.embedding, speaker: s.speaker)
+        }
+        let reclusterStart = clock.now
+        let reclustered = SpeakerReclusterer.run(items, previous: [], library: [])
+        let reclusterElapsed = clock.now - reclusterStart
+        var finalRTTM = ""
+        for (index, s) in segments.enumerated() {
+            let label = reclustered?.labels[ids[index]] ?? s.speaker
+            finalRTTM += String(format: "SPEAKER %@ 1 %.3f %.3f <NA> <NA> %@ <NA> <NA>\n", session, s.start, s.end - s.start, label.map { "spk\($0)" } ?? "unknown")
+        }
+        try finalRTTM.write(toFile: prefix + ".final.rttm", atomically: true, encoding: .utf8)
+
         var rttm = ""
         var tsv = ""
         for s in segments {
@@ -130,6 +145,8 @@ struct SubtitleBench {
             "audio_seconds": Double(audio.count) / rate,
             "embed_seconds": embedSeconds,
             "slowest_segment_ms": slowest * 1000,
+            "final_speakers": reclustered.map { Set($0.labels.values).count } ?? -1,
+            "recluster_ms": Double(reclusterElapsed.components.attoseconds) / 1e15 + Double(reclusterElapsed.components.seconds) * 1000,
             "peak_rss_mb": peakRSSMegabytes(),
         ]
         let json = try JSONSerialization.data(withJSONObject: stats, options: [.sortedKeys])
