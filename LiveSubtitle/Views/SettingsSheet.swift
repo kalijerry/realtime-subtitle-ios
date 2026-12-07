@@ -7,6 +7,8 @@ struct SettingsSheet: View {
     @AppStorage(DisplaySettings.fontSizeKey) private var fontSize = DisplaySettings.defaultFontSize
     @AppStorage(DisplaySettings.alignmentKey) private var alignment = SubtitleAlignment.leading
     @AppStorage(DisplaySettings.fadeHistoryKey) private var fadeHistory = true
+    @AppStorage(DeveloperSettings.enabledKey) private var developerMode = false
+    @State private var developerToggled = 0
 
     var body: some View {
         NavigationStack {
@@ -58,10 +60,17 @@ struct SettingsSheet: View {
 
                 Section {
                     Label("使用 iOS 26 SpeechAnalyzer，全程在本机识别", systemImage: "lock.shield")
+                        // 隐藏入口：长按 2 秒切换开发者模式（内存 / CPU 浮层、朗读测试）
+                        .onLongPressGesture(minimumDuration: 2) {
+                            developerMode.toggle()
+                            developerToggled += 1
+                        }
                     Label("音频不会上传到任何服务器", systemImage: "icloud.slash")
                 } footer: {
                     Text("录音时屏幕保持常亮；手动锁屏后也会在后台继续转写。双击字幕区域进入专注模式（只留字幕），轻点恢复。")
                 }
+
+                DeveloperSection()
             }
             .navigationTitle("显示设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -71,6 +80,7 @@ struct SettingsSheet: View {
                 }
             }
         }
+        .sensoryFeedback(.success, trigger: developerToggled)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

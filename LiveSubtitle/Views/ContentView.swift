@@ -20,6 +20,8 @@ struct ContentView: View {
     @AppStorage(DisplaySettings.fontSizeKey) private var fontSize = DisplaySettings.defaultFontSize
     @AppStorage(DisplaySettings.alignmentKey) private var alignment = SubtitleAlignment.leading
     @AppStorage(DisplaySettings.fadeHistoryKey) private var fadeHistory = true
+    @AppStorage(DeveloperSettings.enabledKey) private var developerMode = false
+    @AppStorage(DeveloperSettings.overlayKey) private var resourceOverlay = false
 
     var body: some View {
         ZStack {
@@ -81,6 +83,14 @@ struct ContentView: View {
             }
 
             StatusOverlay(transcriber: transcriber)
+
+            if developerMode && resourceOverlay {
+                VStack {
+                    ResourceOverlay()
+                        .padding(.top, chromeVisible ? 64 : 8)
+                    Spacer()
+                }
+            }
         }
         .contentShape(Rectangle())
         // 双击进入专注模式（只留字幕），避免单击误触；专注模式下轻点任意处恢复
