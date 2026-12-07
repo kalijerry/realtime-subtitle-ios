@@ -56,6 +56,8 @@ struct SettingsSheet: View {
                     Text("首次使用某种语言时，系统会下载对应的语音模型，之后可离线使用。")
                 }
 
+                RecognitionSettingsSection(transcriber: transcriber)
+
                 SpeakerSettingsSection(transcriber: transcriber)
 
                 Section {

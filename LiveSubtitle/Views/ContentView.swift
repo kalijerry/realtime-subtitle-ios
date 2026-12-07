@@ -130,7 +130,13 @@ struct ContentView: View {
             saveProgress(segments)
         }
         .task { await transcriber.loadLocales() }
-        .onAppear { transcriber.knownVoices = voiceprints.map(\.known) }
+        .onAppear {
+            transcriber.knownVoices = voiceprints.map(\.known)
+            transcriber.vocabulary = VocabularyStore.shared.terms
+        }
+        .onChange(of: VocabularyStore.shared.terms) { _, terms in
+            transcriber.vocabulary = terms
+        }
         .onChange(of: voiceprints.map(\.updatedAt)) {
             transcriber.knownVoices = voiceprints.map(\.known)
         }

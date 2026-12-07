@@ -67,6 +67,7 @@ struct ReadingTestView: View {
     @State private var monitor = ResourceMonitor()
     @State private var result: TestResult?
     @State private var copied = false
+    @State private var passage = Passage.meeting
 
     struct TestResult {
         var cer: Double
@@ -78,12 +79,16 @@ struct ReadingTestView: View {
         var averageCPUPercent: Double
         var speakers: Int
         var thermal: String
+        var passage: String
+        var engine: String
+        var vocabularyCount: Int
 
         var report: String {
             let device = UIDevice.current
             let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
             return """
             朗读测试 · 构建 \(build) · \(device.model) iOS \(device.systemVersion)
+            段落「\(passage)」 · 引擎 \(engine) · 词库 \(vocabularyCount) 个
             字错率 CER \(String(format: "%.2f%%", cer * 100))（\(errors)/\(referenceCount) 字）
             时长 \(String(format: "%.0f", seconds)) 秒 · 峰值内存 \(String(format: "%.0f", peakMemoryMB)) MB · 平均 CPU \(String(format: "%.1f", averageCPUPercent))% · 发热 \(thermal)
             说话人 \(speakers) 位
@@ -91,6 +96,24 @@ struct ReadingTestView: View {
             """
         }
     }
+
+    enum Passage: String, CaseIterable, Identifiable {
+        case meeting = "普通会议"
+        case mixed = "中英混杂与专有名词"
+        var id: String { rawValue }
+        var text: String {
+            switch self {
+            case .meeting: ReadingTestView.reference
+            case .mixed: ReadingTestView.mixedReference
+            }
+        }
+    }
+
+    /// 中英混说 + 专有名词：词库里加上 Claude、TestFlight、Core ML、张伟、李娜 后再测，可对比纠错效果
+    static let mixedReference = """
+    下周我们用 Claude 和 GPT 做一次 A/B 测试，结果发到 Slack 的 iOS 频道。张伟负责 TestFlight 打包，\
+    李娜负责把 Core ML 模型的内存降到一百兆以内。如果 Neural Engine 跑不起来，就先用 CPU，等 WWDC 之后再看新的 API。
+    """
 
     static let reference = """
     今天下午三点，我们在二号会议室讨论新版本的发布计划。产品经理先介绍了用户反馈，大家最关心的是录音时的耗电和发热问题。\
@@ -101,7 +124,16 @@ struct ReadingTestView: View {
     var body: some View {
         Form {
             Section {
-                Text(Self.reference)
+                Picker("段落", selection: $passage) {
+                    ForEach(Passage.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(transcriber.isListening)
+                Picker("识别引擎", selection: Binding(get: { transcriber.engine }, set: { transcriber.engine = $0 })) {
+                    ForEach(LiveTranscriber.Engine.allCases) { Text($0.title).tag($0) }
+                }
+                .disabled(transcriber.isListening)
+                Text(passage.text)
                     .font(.title3)
                     .lineSpacing(6)
                     .textSelection(.enabled)
@@ -139,6 +171,7 @@ struct ReadingTestView: View {
                     LabeledContent("峰值内存", value: String(format: "%.0f MB", result.peakMemoryMB))
                     LabeledContent("平均 CPU", value: String(format: "%.1f%%", result.averageCPUPercent))
                     LabeledContent("发热", value: result.thermal)
+                    LabeledContent("引擎", value: result.engine)
                     Text(result.hypothesis)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -167,7 +200,7 @@ struct ReadingTestView: View {
             await transcriber.stop()
             monitor.stop()
             let hypothesis = transcriber.segments.map(\.text).joined()
-            let ref = Self.normalize(Self.reference)
+            let ref = Self.normalize(passage.text)
             let hyp = Self.normalize(hypothesis)
             let errors = Self.editDistance(ref, hyp)
             result = TestResult(
@@ -179,12 +212,16 @@ struct ReadingTestView: View {
                 peakMemoryMB: monitor.peakMemoryMB,
                 averageCPUPercent: monitor.averageCPUPercent,
                 speakers: Set(transcriber.segments.compactMap(\.speaker)).count,
-                thermal: monitor.thermalState.label
+                thermal: monitor.thermalState.label,
+                passage: passage.rawValue,
+                engine: transcriber.engine.title,
+                vocabularyCount: transcriber.vocabulary.count
             )
         } else {
             result = nil
             copied = false
             transcriber.clear()
+            transcriber.vocabulary = VocabularyStore.shared.terms
             monitor.start(interval: .seconds(1))
             await transcriber.start()
             if !transcriber.isListening { monitor.stop() }
