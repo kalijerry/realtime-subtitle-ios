@@ -15,6 +15,7 @@ struct ContentView: View {
     @State private var focusHint = false
     /// 当前这次录音对应的记录；每确定一句就更新一次
     @State private var currentRecording: Recording?
+    @State private var savedEmbeddingCount = 0
 
     @AppStorage(DisplaySettings.fontSizeKey) private var fontSize = DisplaySettings.defaultFontSize
     @AppStorage(DisplaySettings.alignmentKey) private var alignment = SubtitleAlignment.leading
@@ -104,12 +105,14 @@ struct ContentView: View {
             UIApplication.shared.isIdleTimerDisabled = listening
             if listening {
                 currentRecording = nil
+                savedEmbeddingCount = 0
             } else {
                 withAnimation(.smooth) { chromeVisible = true }
             }
         }
         .onChange(of: transcriber.phase) { old, new in
             if old == .finishing, new == .idle, currentRecording != nil {
+                saveProgress(transcriber.segments)
                 flashSavedToast()
             }
         }
@@ -147,7 +150,12 @@ struct ContentView: View {
         recording.update(with: transcript)
         if !transcriber.speakerProfiles.isEmpty, let voice = context.voice(for: recording, create: true) {
             voice.speakerProfiles = transcriber.speakerProfiles
-            voice.segmentEmbeddings = transcriber.segmentEmbeddings
+            // 每句声纹的 JSON 会越来越大：录音中每 10 句写一次，停止时再完整写一次
+            let embeddings = transcriber.segmentEmbeddings
+            if !transcriber.isListening || embeddings.count - savedEmbeddingCount >= 10 {
+                voice.segmentEmbeddings = embeddings
+                savedEmbeddingCount = embeddings.count
+            }
         }
         try? context.save()
     }

@@ -27,8 +27,13 @@ actor SpeakerDiarizer {
     private let minSecondsForNewSpeaker: Double = 1.2
     /// 积累到这么多语音后才去声纹库里认人
     private let minSecondsForRecognition: Double = 2.0
-    private let minSeconds: Double = 0.4
-    private let maxSeconds: Double = 30
+    private let minSeconds: Double = 0.5
+    /// 声纹 10 秒已经足够稳定；更长的句子取中间 10 秒
+    private let maxSeconds: Double = 10
+    /// 送进模型的长度按 0.5 秒取整。CAM++ 是可变长度输入，Core ML 会为每种新长度
+    /// 单独编译并缓存一份执行计划；如果每句话长度都不同，缓存会无限增长，
+    /// 录几分钟就把内存撑到 1 GB 被系统杀掉（构建 10 的崩溃）。取整后最多 20 种长度。
+    private let bucketSeconds: Double = 0.5
     private let maxSpeakers = 8
 
     private struct Cluster {
@@ -57,7 +62,7 @@ actor SpeakerDiarizer {
             // 极短的一句跟随上一位说话人
             return lastSpeaker.map { Assignment(speaker: $0, profiles: profiles) }
         }
-        let clipped = seconds > maxSeconds ? Array(samples.prefix(Int(maxSeconds * SpeakerAudioBuffer.sampleRate))) : samples
+        let clipped = Self.bucketed(samples, bucket: bucketSeconds, max: maxSeconds)
         // Core ML 的输入输出是 ObjC 对象，放进 autoreleasepool 及时释放，长时间录音内存不涨
         let embedding: [Float]? = autoreleasepool { try? Self.embed(clipped, models: models) }
         guard let embedding else {
@@ -96,6 +101,16 @@ actor SpeakerDiarizer {
     }
 
     private var profiles: [SpeakerProfile] { clusters.map(\.profile) }
+
+    /// 把长度向下取整到 bucket 的整数倍（最长 max 秒），从中间截取。
+    static func bucketed(_ samples: [Float], bucket: Double, max: Double) -> [Float] {
+        let rate = SpeakerAudioBuffer.sampleRate
+        let step = Int(bucket * rate)
+        let length = Swift.min(samples.count / step * step, Int(max * rate))
+        guard length > 0, length < samples.count else { return samples }
+        let start = (samples.count - length) / 2
+        return Array(samples[start..<(start + length)])
+    }
 
     // MARK: 聚类
 
