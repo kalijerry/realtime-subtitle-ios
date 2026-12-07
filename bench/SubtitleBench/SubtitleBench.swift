@@ -57,6 +57,7 @@ struct SubtitleBench {
         var end: Double
         var text: String
         var speaker: Int?
+        var embedding: [Float]?
     }
 
     static func diarize(wav: String, segments path: String, prefix: String, session: String) async throws {
@@ -101,6 +102,7 @@ struct SubtitleBench {
                 }
             }
             segments[i].speaker = assignment.speaker
+            segments[i].embedding = assignment.embedding
         }
 
         var rttm = ""
@@ -112,6 +114,14 @@ struct SubtitleBench {
         }
         try rttm.write(toFile: prefix + ".rttm", atomically: true, encoding: .utf8)
         try tsv.write(toFile: prefix + ".tsv", atomically: true, encoding: .utf8)
+        // 每句的声纹，供 bench/sweep.py 离线试验聚类算法：开始\t结束\t192 个数（逗号分隔）
+        var emb = ""
+        // 太短没有声纹的句子第三列为空（App 里它们跟随上一位说话人）
+        for s in segments {
+            let vector = s.embedding.map { $0.map { String(format: "%.5f", $0) }.joined(separator: ",") } ?? ""
+            emb += String(format: "%.3f\t%.3f\t", s.start, s.end) + vector + "\n"
+        }
+        try emb.write(toFile: prefix + ".emb.tsv", atomically: true, encoding: .utf8)
 
         let stats: [String: Any] = [
             "segments": segments.count,

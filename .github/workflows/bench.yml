@@ -81,6 +81,10 @@ jobs:
       - name: 跑分
         run: python bench/run_bench.py run --data bench/data --bin build/subtitle-bench --out bench/out
 
+      - name: 聚类扫参（离线复刻，只换聚类算法）
+        working-directory: bench
+        run: python sweep.py --data data --out out
+
       - name: 上传结果
         if: always()
         uses: actions/upload-artifact@v4
