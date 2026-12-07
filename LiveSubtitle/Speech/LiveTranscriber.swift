@@ -75,6 +75,35 @@ final class LiveTranscriber {
         var samples: [Float]
     }
 
+    /// 识别引擎：标准（SpeechTranscriber，长语音准确率高）或听写（DictationTranscriber，支持原生热词和远场）
+    enum Engine: String, CaseIterable, Identifiable {
+        case speech
+        case dictation
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .speech: "标准"
+            case .dictation: "听写（原生热词）"
+            }
+        }
+    }
+    static let engineKey = "recognitionEngine"
+    var engine: Engine {
+        get {
+            access(keyPath: \.engine)
+            return UserDefaults.standard.string(forKey: Self.engineKey).flatMap(Engine.init(rawValue:)) ?? .speech
+        }
+        set {
+            withMutation(keyPath: \.engine) {
+                UserDefaults.standard.set(newValue.rawValue, forKey: Self.engineKey)
+            }
+        }
+    }
+
+    /// 专有名词库（由界面同步进来）；开始录音时和声纹库人名一起生成纠错器
+    var vocabulary: [VocabularyTerm] = []
+    private var hotwords = HotwordCorrector(terms: [])
+
     static let diarizationKey = "speakerDiarizationEnabled"
     var diarizationEnabled: Bool {
         get {
@@ -140,17 +169,47 @@ final class LiveTranscriber {
                 throw TranscriberError.unsupportedLocale(Self.displayName(for: locale))
             }
 
-            let transcriber = SpeechTranscriber(
-                locale: supported,
-                transcriptionOptions: [],
-                reportingOptions: [.volatileResults],
-                attributeOptions: [.audioTimeRange]
-            )
+            // 专有名词：词库 + 声纹库里的人名
+            let names = knownVoices.map(\.name).filter { !$0.isEmpty }
+            hotwords = HotwordCorrector(terms: vocabulary + names.map { VocabularyTerm(text: $0) })
 
-            try await ensureModelInstalled(for: transcriber)
+            let module: any SpeechModule
+            let results: AsyncThrowingStream<(text: AttributedString, range: CMTimeRange, isFinal: Bool), Error>
+            switch engine {
+            case .speech:
+                let transcriber = SpeechTranscriber(
+                    locale: supported,
+                    transcriptionOptions: [],
+                    reportingOptions: [.volatileResults],
+                    attributeOptions: [.audioTimeRange]
+                )
+                module = transcriber
+                results = Self.unify(transcriber.results) { ($0.text, $0.range, $0.isFinal) }
+            case .dictation:
+                guard let dictationLocale = await DictationTranscriber.supportedLocale(equivalentTo: supported) else {
+                    throw TranscriberError.unsupportedLocale(Self.displayName(for: supported))
+                }
+                let transcriber = DictationTranscriber(
+                    locale: dictationLocale,
+                    contentHints: [],
+                    transcriptionOptions: [.punctuation],
+                    reportingOptions: [.volatileResults],
+                    attributeOptions: [.audioTimeRange]
+                )
+                module = transcriber
+                results = Self.unify(transcriber.results) { ($0.text, $0.range, $0.isFinal) }
+            }
 
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            try await ensureModelInstalled(for: module)
+
+            let analyzer = SpeechAnalyzer(modules: [module])
+            if engine == .dictation, !hotwords.contextualStrings.isEmpty {
+                // 只有 DictationTranscriber 会用 contextualStrings（SpeechTranscriber 会忽略）
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = hotwords.contextualStrings
+                try? await analyzer.setContext(context)
+            }
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
                 throw TranscriberError.noAudioFormat
             }
 
@@ -168,8 +227,8 @@ final class LiveTranscriber {
 
             resultsTask = Task { [weak self] in
                 do {
-                    for try await result in transcriber.results {
-                        self?.handle(result)
+                    for try await result in results {
+                        self?.handle(text: result.text, range: result.range, isFinal: result.isFinal)
                     }
                 } catch {
                     self?.fail(error)
@@ -231,14 +290,15 @@ final class LiveTranscriber {
 
     // MARK: 结果处理
 
-    private func handle(_ result: SpeechTranscriber.Result) {
-        let text = String(result.text.characters)
-        if result.isFinal {
+    private func handle(text attributed: AttributedString, range: CMTimeRange, isFinal: Bool) {
+        let text = String(attributed.characters)
+        if isFinal {
             volatileText = ""
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 确定的句子按专有名词库纠错（拼音模糊匹配 + 英文大小写）
+            let trimmed = hotwords.correct(text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !trimmed.isEmpty else { return }
-            let start = result.range.start.seconds
-            let end = result.range.end.seconds
+            let start = range.start.seconds
+            let end = range.end.seconds
             let lastEnd = segments.last?.end ?? 0
             let segment = TranscriptSegment(
                 text: trimmed,
@@ -381,11 +441,29 @@ final class LiveTranscriber {
         audioLevel = 0
     }
 
+    /// 两种识别模块的结果类型不同，统一成 (文字, 时间区间, 是否确定)
+    private static func unify<S: AsyncSequence & Sendable>(
+        _ sequence: S,
+        _ transform: @escaping @Sendable (S.Element) -> (text: AttributedString, range: CMTimeRange, isFinal: Bool)
+    ) -> AsyncThrowingStream<(text: AttributedString, range: CMTimeRange, isFinal: Bool), Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await element in sequence { continuation.yield(transform(element)) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     // MARK: 模型下载
 
     /// 本机模型由系统管理；第一次使用某种语言时需要下载，之后完全离线。
-    private func ensureModelInstalled(for transcriber: SpeechTranscriber) async throws {
-        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else {
+    private func ensureModelInstalled(for module: any SpeechModule) async throws {
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) else {
             return // 已安装
         }
         phase = .downloadingModel(progress: 0)
