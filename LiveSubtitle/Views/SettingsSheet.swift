@@ -54,6 +54,8 @@ struct SettingsSheet: View {
                     Text("首次使用某种语言时，系统会下载对应的语音模型，之后可离线使用。")
                 }
 
+                SpeakerSettingsSection(transcriber: transcriber)
+
                 Section {
                     Label("使用 iOS 26 SpeechAnalyzer，全程在本机识别", systemImage: "lock.shield")
                     Label("音频不会上传到任何服务器", systemImage: "icloud.slash")

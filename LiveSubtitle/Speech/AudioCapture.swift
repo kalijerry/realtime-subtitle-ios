@@ -19,6 +19,7 @@ final class AudioCapture: @unchecked Sendable {
 
     func start(
         targetFormat: AVAudioFormat,
+        speakerAudio: SpeakerAudioBuffer? = nil,
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
         onLevel: @escaping @Sendable (Float) -> Void
     ) throws {
@@ -36,6 +37,7 @@ final class AudioCapture: @unchecked Sendable {
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
             onLevel(Self.level(of: buffer))
+            speakerAudio?.append(buffer)
             if let converted = try? converter.convert(buffer, to: targetFormat) {
                 onBuffer(converted)
             }

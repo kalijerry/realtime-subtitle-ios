@@ -31,10 +31,18 @@ final class LiveTranscriber {
     private(set) var phase: Phase = .idle
     private(set) var segments: [TranscriptSegment] = []
     private(set) var volatileText: String = ""
+    /// 本次录音里的说话人（声纹 + 自动认出的名字）
+    private(set) var speakerProfiles: [SpeakerProfile] = []
+    /// 每句话的声纹，随记录一起保存
+    private(set) var segmentEmbeddings: [SegmentEmbedding] = []
+    /// 声纹库快照，开始录音时交给识别管线用于自动认人
+    var knownVoices: [KnownVoice] = []
     private(set) var audioLevel: Float = 0
     private(set) var startedAt: Date?
     private(set) var availableLocales: [Locale] = []
     var locale: Locale
+    /// 端侧说话人区分的声纹模型（下载状态给设置页显示）
+    let speakerModel = SpeakerModelStore()
 
     var isListening: Bool { phase == .listening }
     var hasContent: Bool { !segments.isEmpty || !volatileText.isEmpty }
@@ -43,7 +51,8 @@ final class LiveTranscriber {
         Transcript(
             segments: segments,
             localeIdentifier: locale.identifier,
-            startedAt: startedAt ?? .now
+            startedAt: startedAt ?? .now,
+            speakerProfiles: speakerProfiles
         )
     }
 
@@ -54,6 +63,31 @@ final class LiveTranscriber {
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var resultsTask: Task<Void, Never>?
     private var interruptionTask: Task<Void, Never>?
+
+    // 说话人区分：每确定一句，就把那段音频排进队列，由一个后台任务按顺序算声纹、聚类
+    private let speakerAudio = SpeakerAudioBuffer()
+    private let diarizer = SpeakerDiarizer()
+    private var speakerJobs: AsyncStream<SpeakerJob>.Continuation?
+    private var speakerTask: Task<Void, Never>?
+
+    private struct SpeakerJob: Sendable {
+        var segmentID: UUID
+        var samples: [Float]
+    }
+
+    static let diarizationKey = "speakerDiarizationEnabled"
+    var diarizationEnabled: Bool {
+        get {
+            access(keyPath: \.diarizationEnabled)
+            return UserDefaults.standard.object(forKey: Self.diarizationKey) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.diarizationEnabled) {
+                UserDefaults.standard.set(newValue, forKey: Self.diarizationKey)
+            }
+            if newValue { speakerModel.prepare() }
+        }
+    }
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "transcriberLocale")
@@ -127,6 +161,10 @@ final class LiveTranscriber {
             // 新的一次录音：清空上一次的内容
             segments = []
             volatileText = ""
+            speakerProfiles = []
+            segmentEmbeddings = []
+
+            if diarizationEnabled { startDiarization() }
 
             resultsTask = Task { [weak self] in
                 do {
@@ -142,6 +180,7 @@ final class LiveTranscriber {
 
             try capture.start(
                 targetFormat: format,
+                speakerAudio: speakerJobs == nil ? nil : speakerAudio,
                 onBuffer: { buffer in
                     continuation.yield(AnalyzerInput(buffer: buffer))
                 },
@@ -171,6 +210,7 @@ final class LiveTranscriber {
         }
         await resultsTask?.value
         commitVolatileText()
+        await finishDiarization()
         await tearDown()
         phase = .idle
     }
@@ -179,6 +219,8 @@ final class LiveTranscriber {
         guard !isListening else { return }
         segments = []
         volatileText = ""
+        speakerProfiles = []
+        segmentEmbeddings = []
         startedAt = nil
         if case .failed = phase { phase = .idle }
     }
@@ -198,11 +240,13 @@ final class LiveTranscriber {
             let start = result.range.start.seconds
             let end = result.range.end.seconds
             let lastEnd = segments.last?.end ?? 0
-            segments.append(TranscriptSegment(
+            let segment = TranscriptSegment(
                 text: trimmed,
                 start: start.isFinite ? start : lastEnd,
                 end: end.isFinite ? end : lastEnd
-            ))
+            )
+            segments.append(segment)
+            enqueueSpeakerJob(for: segment)
         } else {
             volatileText = text
         }
@@ -215,7 +259,66 @@ final class LiveTranscriber {
         guard !trimmed.isEmpty else { return }
         let lastEnd = segments.last?.end ?? 0
         let elapsed = startedAt.map { Date.now.timeIntervalSince($0) } ?? lastEnd
-        segments.append(TranscriptSegment(text: trimmed, start: lastEnd, end: max(lastEnd, elapsed)))
+        let segment = TranscriptSegment(text: trimmed, start: lastEnd, end: max(lastEnd, elapsed))
+        segments.append(segment)
+        enqueueSpeakerJob(for: segment)
+    }
+
+    // MARK: 说话人区分
+
+    private func startDiarization() {
+        speakerAudio.reset()
+        let (stream, continuation) = AsyncStream.makeStream(of: SpeakerJob.self)
+        speakerJobs = continuation
+        let diarizer = self.diarizer
+        let modelTask = speakerModel.prepare()
+        let library = knownVoices
+        speakerTask = Task { [weak self] in
+            await diarizer.reset(library: library)
+            // 模型还在下载时，句子先排队；下载好后按顺序补上标注
+            guard let models = try? await modelTask.value else { return }
+            for await job in stream {
+                if Task.isCancelled { break }
+                guard let assignment = await diarizer.assign(samples: job.samples, models: models) else { continue }
+                self?.apply(assignment, to: job.segmentID)
+            }
+        }
+    }
+
+    private func enqueueSpeakerJob(for segment: TranscriptSegment) {
+        guard let speakerJobs else { return }
+        // 前后各多取 0.15 秒，弥补识别时间戳的轻微偏差
+        let samples = speakerAudio.samples(from: max(segment.start - 0.15, 0), to: segment.end + 0.15)
+        speakerJobs.yield(SpeakerJob(segmentID: segment.id, samples: samples))
+    }
+
+    private func apply(_ assignment: SpeakerDiarizer.Assignment, to segmentID: UUID) {
+        var updated = segments
+        if !assignment.merged.isEmpty {
+            for i in updated.indices {
+                if let old = updated[i].speaker, let new = assignment.merged[old] { updated[i].speaker = new }
+            }
+        }
+        if let index = updated.firstIndex(where: { $0.id == segmentID }) {
+            updated[index].speaker = assignment.speaker
+        }
+        if let embedding = assignment.embedding {
+            segmentEmbeddings.append(SegmentEmbedding(segmentID: segmentID, vector: embedding))
+        }
+        speakerProfiles = assignment.profiles
+        if updated != segments { segments = updated }
+    }
+
+    /// 停止时：模型已就绪就等最后几句算完再收尾；模型还没下载好就不等了。
+    private func finishDiarization() async {
+        speakerJobs?.finish()
+        speakerJobs = nil
+        if speakerModel.state == .ready {
+            await speakerTask?.value
+        } else {
+            speakerTask?.cancel()
+        }
+        speakerTask = nil
     }
 
     private func updateLevel(_ level: Float) {
@@ -248,6 +351,10 @@ final class LiveTranscriber {
         capture.stop()
         inputContinuation?.finish()
         inputContinuation = nil
+        speakerJobs?.finish()
+        speakerJobs = nil
+        speakerTask?.cancel()
+        speakerTask = nil
         resultsTask = nil
         analyzer = nil
         audioLevel = 0

@@ -8,6 +8,7 @@
 - **大字号全屏**：字号 24–80 可调，左对齐 / 居中；双击屏幕进入专注模式（只剩字幕），轻点恢复；控件周围有防误触区。录音时屏幕常亮；手动锁屏后靠后台音频继续转写，解锁回来字幕都在（来电等打断会自动停止并保留已有字幕）。
 - **Liquid Glass 界面**：iOS 26 玻璃质感控件，相机快门式录音键，外圈随音量呼吸，顶部显示计时和声波。
 - **多语言**：自动列出本机支持的语言（中文、英文、日文……），首次使用某语言会自动下载模型并显示进度。
+- **说话人区分 + 声纹记忆**：端侧开源声纹模型 [CAM++](https://huggingface.co/FluidInference/campplus-coreml)（3D-Speaker，中文 20 万人训练，7.2M 参数，Core ML 约 29 MB，首次开启时下载，国内自动走 hf-mirror 镜像）给 Apple 切好的每句话提取 192 维声纹，在线聚类后标出「说话人 A / B」。每句的声纹随记录保存；在历史记录里点说话人可以起名字、合并、长按某句改成别人说的，确认后存进**声纹库**，以后录音会自动认出这个人并显示名字。
 - **历史记录**：每次录音自动保存为一条记录（录音中每确定一句就写入，不怕中途退出），可按日期浏览、搜索全文、回看、重命名、删除。
 - **导出**：纯文本 `.txt`、字幕 `.srt` / `.vtt`（剪映、Premiere、Final Cut、YouTube 可直接导入）、`Markdown` 笔记（带时间戳）。录音中、录音后或在历史记录里都能通过系统分享面板发到「文件」、AirDrop、微信、备忘录等任意 App，也可以一键拷贝全文。
 
@@ -18,9 +19,11 @@ LiveSubtitle/
 ├── App/LiveSubtitleApp.swift          入口 + 显示偏好
 ├── Speech/
 │   ├── LiveTranscriber.swift          核心管线：麦克风 → SpeechAnalyzer → 临时/确定结果
-│   └── AudioCapture.swift             AVAudioEngine 采集 + 格式转换 + 音量
-├── Model/TranscriptSegment.swift      字幕段落 / 整段转写
-├── Export/TranscriptExporter.swift    TXT / SRT / VTT / Markdown
+│   ├── AudioCapture.swift             AVAudioEngine 采集 + 格式转换 + 音量
+│   └── Speaker/                       说话人区分：16k 音频缓存、CAM++ 下载/推理、在线聚类 + 声纹库认人
+├── Model/TranscriptSegment.swift      字幕段落（含说话人）/ 整段转写 / 说话人档案
+├── Model/Voiceprint.swift             声纹库（跨录音，人工核对后写入）
+├── Export/TranscriptExporter.swift    TXT / SRT / VTT / Markdown / JSON（均带说话人）
 └── Views/                             主界面、字幕区、控件、设置、导出面板
 ```
 
