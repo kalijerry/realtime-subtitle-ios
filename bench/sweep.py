@@ -176,22 +176,31 @@ def main():
     results = []
     base, base_per = score(sessions, online)
     results.append(("online 现行参数", base, base_per))
-    for same, new, merge in itertools.product([0.4, 0.5, 0.6, 0.65, 0.7], [0.25, 0.32, 0.4, 0.5, 0.6], [0.62, 0.7, 0.75, 0.8, 0.85]):
+    for same, new, merge, min_new in itertools.product([0.5, 0.6, 0.65, 0.7], [0.32, 0.4, 0.5, 0.6], [0.7, 0.75, 0.8, 0.85], [1.2, 3, 5]):
         if new > same or merge < same:
             continue
-        d, per = score(sessions, online, same=same, new=new, merge=merge)
-        results.append((f"online same={same} new={new} merge={merge}", d, per))
+        d, per = score(sessions, online, same=same, new=new, merge=merge, min_new=min_new)
+        results.append((f"online same={same} new={new} merge={merge} min_new={min_new}s", d, per))
     for t, m in itertools.product([0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7], [0, 10, 20, 40]):
         d, per = score(sessions, ahc, threshold=t, min_cluster_seconds=m)
         results.append((f"ahc threshold={t} min_cluster={m}s", d, per))
 
+    def count_error(per):
+        return sum(abs(v[1] - v[2]) for v in per.values()) / len(per)
+
     results.sort(key=lambda r: r[1])
+    by_count = sorted([r for r in results if r[0].startswith("online")], key=lambda r: (count_error(r[2]), r[1]))[:8]
     lines = ["## 聚类扫参（参考切句，collar 0.25 s，含重叠）", "",
              f"现行在线聚类：DER {base * 100:.2f}%（应与 run_bench 的 oracle 结果一致，用来验证 Python 复刻）", "",
-             "| 排名 | 方案 | DER | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- |"]
+             "| 排名 | 方案 | DER | 人数误差 | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- | --- |"]
     for rank, (name, d, per) in enumerate(results[:15], 1):
         cells = " ".join(f"{v[0] * 100:.0f}%({v[1]}/{v[2]})" for v in per.values())
-        lines.append(f"| {rank} | {name} | {d * 100:.2f}% | {cells} |")
+        lines.append(f"| {rank} | {name} | {d * 100:.2f}% | {count_error(per):.2f} | {cells} |")
+    lines += ["", "### 在线聚类：人数最准的参数（录音中实时显示用）", "",
+              "| 方案 | DER | 人数误差 | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- |"]
+    for name, d, per in by_count:
+        cells = " ".join(f"{v[0] * 100:.0f}%({v[1]}/{v[2]})" for v in per.values())
+        lines.append(f"| {name} | {d * 100:.2f}% | {count_error(per):.2f} | {cells} |")
     best_online = next(r for r in results if r[0].startswith("online"))
     best_ahc = next(r for r in results if r[0].startswith("ahc"))
     lines += ["", f"最佳在线：{best_online[0]} → {best_online[1] * 100:.2f}%",
