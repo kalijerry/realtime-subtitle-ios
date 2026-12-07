@@ -105,7 +105,8 @@ struct RecordingRow: View {
     }
 }
 
-/// 记录详情：黑底大字回看，带时间戳，可分享 / 拷贝 / 重命名 / 删除。
+/// 记录详情：顶部列出说话人，点一下可以起名字 / 存进声纹库 / 合并；长按某句可以改成别人说的。
+/// 黑底大字回看，带时间戳，可分享 / 拷贝 / 重命名 / 删除。
 struct RecordingDetailView: View {
     @Bindable var recording: Recording
 
@@ -116,9 +117,15 @@ struct RecordingDetailView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var confirmDelete = false
+    @State private var editingSpeaker: EditingSpeaker?
+
+    private struct EditingSpeaker: Identifiable {
+        var id: Int
+    }
 
     var body: some View {
         let segments = recording.segments
+        let speakers = recording.transcript.speakers
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -129,15 +136,62 @@ struct RecordingDetailView: View {
                 .foregroundStyle(.white.opacity(0.5))
                 .padding(.bottom, 6)
 
+                if speakers.count > 0 {
+                    speakerBar(speakers)
+                }
+
                 ForEach(segments) { segment in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(TranscriptExporter.clock(segment.start))
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.4))
+                        HStack(spacing: 10) {
+                            Text(TranscriptExporter.clock(segment.start))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.4))
+                            if speakers.isMultiSpeaker, let slot = speakers.slot(for: segment.speaker) {
+                                Button {
+                                    editingSpeaker = EditingSpeaker(id: segment.speaker!)
+                                } label: {
+                                    SpeakerTag(
+                                        slot: slot,
+                                        name: speakers.name(for: segment.speaker),
+                                        recognized: speakers.isRecognized(segment.speaker),
+                                        size: 13
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                         Text(segment.text)
                             .font(.system(size: max(20, fontSize * 0.6), weight: .semibold))
                             .foregroundStyle(.white)
                             .textSelection(.enabled)
+                    }
+                    .contextMenu {
+                        if speakers.count > 0 {
+                            Menu {
+                                ForEach(speakers.ids, id: \.self) { id in
+                                    Button(speakers.name(for: id) ?? "") {
+                                        recording.reassign(segmentIDs: [segment.id], to: id)
+                                        try? context.save()
+                                    }
+                                    .disabled(id == segment.speaker)
+                                }
+                                Divider()
+                                Button {
+                                    let id = recording.reassign(segmentIDs: [segment.id], to: nil)
+                                    try? context.save()
+                                    editingSpeaker = EditingSpeaker(id: id)
+                                } label: {
+                                    Label("新的说话人…", systemImage: "person.badge.plus")
+                                }
+                            } label: {
+                                Label("这句是谁说的", systemImage: "person.crop.circle.badge.questionmark")
+                            }
+                        }
+                        Button {
+                            UIPasteboard.general.string = segment.text
+                        } label: {
+                            Label("拷贝", systemImage: "doc.on.doc")
+                        }
                     }
                 }
             }
@@ -181,6 +235,9 @@ struct RecordingDetailView: View {
         .sheet(isPresented: $showExport) {
             ExportSheet(transcript: recording.transcript)
         }
+        .sheet(item: $editingSpeaker) { item in
+            SpeakerEditSheet(recording: recording, speakerID: item.id)
+        }
         .alert("重命名", isPresented: $renaming) {
             TextField(recording.displayTitle, text: $draftTitle)
             Button("取消", role: .cancel) {}
@@ -198,5 +255,45 @@ struct RecordingDetailView: View {
         } message: {
             Text("删除后无法恢复。")
         }
+    }
+
+    /// 这条记录里的说话人一览：点一下进入核对
+    private func speakerBar(_ speakers: SpeakerDirectory) -> some View {
+        let profiles = recording.speakerProfiles
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("说话人 · 点一下核对、起名字")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.45))
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(speakers.ids, id: \.self) { id in
+                        let profile = profiles.first { $0.id == id }
+                        Button {
+                            editingSpeaker = EditingSpeaker(id: id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                SpeakerTag(
+                                    slot: speakers.slot(for: id) ?? 0,
+                                    name: speakers.name(for: id),
+                                    recognized: speakers.isRecognized(id),
+                                    size: 14
+                                )
+                                if let profile {
+                                    Text(TranscriptExporter.clock(profile.seconds))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(.bottom, 4)
     }
 }

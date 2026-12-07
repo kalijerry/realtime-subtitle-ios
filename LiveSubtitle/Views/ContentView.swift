@@ -6,6 +6,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(\.modelContext) private var context
     @State private var transcriber = LiveTranscriber()
+    @Query private var voiceprints: [Voiceprint]
     @State private var chromeVisible = true
     @State private var showSettings = false
     @State private var showExport = false
@@ -27,6 +28,7 @@ struct ContentView: View {
                 SubtitleStage(
                     segments: transcriber.segments,
                     volatileText: transcriber.volatileText,
+                    speakerProfiles: transcriber.speakerProfiles,
                     fontSize: fontSize,
                     alignment: alignment,
                     fadeHistory: fadeHistory,
@@ -115,6 +117,10 @@ struct ContentView: View {
             saveProgress(segments)
         }
         .task { await transcriber.loadLocales() }
+        .onAppear { transcriber.knownVoices = voiceprints.map(\.known) }
+        .onChange(of: voiceprints.map(\.updatedAt)) {
+            transcriber.knownVoices = voiceprints.map(\.known)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(transcriber: transcriber)
         }
@@ -138,7 +144,7 @@ struct ContentView: View {
             context.insert(recording)
             currentRecording = recording
         }
-        recording.update(with: transcript)
+        recording.update(with: transcript, embeddings: transcriber.segmentEmbeddings)
         try? context.save()
     }
 
@@ -161,7 +167,7 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: Recording.self, inMemory: true)
+        .modelContainer(for: [Recording.self, Voiceprint.self], inMemory: true)
 }
 
 private extension View {
