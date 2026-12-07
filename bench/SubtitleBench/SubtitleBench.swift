@@ -139,7 +139,12 @@ struct SubtitleBench {
             attributeOptions: [.audioTimeRange]
         )
         // 命令行工具没有 App 的语言模型订阅，需先预留这个语言，否则报 “not subscribed to transcription.cmn”
-        _ = try? await AssetInventory.reserve(locale: locale)
+        do {
+            let reserved = try await AssetInventory.reserve(locale: locale)
+            fputs("预留语言模型 \(locale.identifier)：\(reserved)\n", stderr)
+        } catch {
+            fputs("预留语言模型失败：\(error)\n", stderr)
+        }
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             fputs("下载 SpeechTranscriber 语言模型…\n", stderr)
             try await request.downloadAndInstall()

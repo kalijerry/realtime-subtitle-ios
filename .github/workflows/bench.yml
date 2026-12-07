@@ -37,6 +37,7 @@ jobs:
           sudo xcode-select -s "$LATEST"
           xcodebuild -version
 
+      # 内嵌 Info.plist 给命令行工具一个 bundle id：SpeechTranscriber 的语言模型按 App 订阅，没有 bundle id 会报 not subscribed
       - name: 编译 subtitle-bench（与 App 共用源码）
         run: |
           mkdir -p build
@@ -49,6 +50,7 @@ jobs:
             LiveSubtitle/Speech/Speaker/SpeakerModelStore.swift \
             LiveSubtitle/Model/VoiceVector.swift \
             LiveSubtitle/Model/TranscriptSegment.swift \
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker bench/SubtitleBench/Info.plist \
             -o build/subtitle-bench
 
       - uses: actions/setup-python@v5
