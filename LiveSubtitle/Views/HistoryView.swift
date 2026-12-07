@@ -37,7 +37,7 @@ struct HistoryView: View {
                                     }
                                 }
                                 .onDelete { offsets in
-                                    for index in offsets { context.delete(group.items[index]) }
+                                    for index in offsets { context.deleteRecording(group.items[index]) }
                                     try? context.save()
                                 }
                             }
@@ -119,13 +119,33 @@ struct RecordingDetailView: View {
     @State private var confirmDelete = false
     @State private var editingSpeaker: EditingSpeaker?
 
+    @Query private var voices: [RecordingVoice]
+
     private struct EditingSpeaker: Identifiable {
         var id: Int
+        var voice: RecordingVoice
+    }
+
+    private func edit(speaker id: Int) {
+        if let voice = editableVoice() { editingSpeaker = EditingSpeaker(id: id, voice: voice) }
+    }
+
+    init(recording: Recording) {
+        _recording = Bindable(recording)
+        let id: UUID? = recording.id
+        _voices = Query(filter: #Predicate<RecordingVoice> { $0.recordingID == id })
+    }
+
+    private var voice: RecordingVoice? { voices.first }
+    private var fullTranscript: Transcript { recording.transcript(with: voice) }
+
+    private func editableVoice() -> RecordingVoice? {
+        voice ?? context.voice(for: recording, create: true)
     }
 
     var body: some View {
         let segments = recording.segments
-        let speakers = recording.transcript.speakers
+        let speakers = fullTranscript.speakers
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -148,7 +168,7 @@ struct RecordingDetailView: View {
                                 .foregroundStyle(.white.opacity(0.4))
                             if speakers.isMultiSpeaker, let slot = speakers.slot(for: segment.speaker) {
                                 Button {
-                                    editingSpeaker = EditingSpeaker(id: segment.speaker!)
+                                    edit(speaker: segment.speaker!)
                                 } label: {
                                     SpeakerTag(
                                         slot: slot,
@@ -170,16 +190,20 @@ struct RecordingDetailView: View {
                             Menu {
                                 ForEach(speakers.ids, id: \.self) { id in
                                     Button(speakers.name(for: id) ?? "") {
-                                        recording.reassign(segmentIDs: [segment.id], to: id)
+                                        if let voice = editableVoice() {
+                                            recording.reassign(segmentIDs: [segment.id], to: id, voice: voice)
+                                        }
                                         try? context.save()
                                     }
                                     .disabled(id == segment.speaker)
                                 }
                                 Divider()
                                 Button {
-                                    let id = recording.reassign(segmentIDs: [segment.id], to: nil)
-                                    try? context.save()
-                                    editingSpeaker = EditingSpeaker(id: id)
+                                    if let voice = editableVoice() {
+                                        let id = recording.reassign(segmentIDs: [segment.id], to: nil, voice: voice)
+                                        try? context.save()
+                                        edit(speaker: id)
+                                    }
                                 } label: {
                                     Label("新的说话人…", systemImage: "person.badge.plus")
                                 }
@@ -211,7 +235,7 @@ struct RecordingDetailView: View {
 
                 Menu {
                     Button {
-                        UIPasteboard.general.string = TranscriptExporter.plainText(recording.transcript)
+                        UIPasteboard.general.string = TranscriptExporter.plainText(fullTranscript)
                     } label: {
                         Label("拷贝全部文字", systemImage: "doc.on.doc")
                     }
@@ -233,10 +257,10 @@ struct RecordingDetailView: View {
             }
         }
         .sheet(isPresented: $showExport) {
-            ExportSheet(transcript: recording.transcript)
+            ExportSheet(transcript: fullTranscript)
         }
         .sheet(item: $editingSpeaker) { item in
-            SpeakerEditSheet(recording: recording, speakerID: item.id)
+            SpeakerEditSheet(recording: recording, voice: item.voice, speakerID: item.id)
         }
         .alert("重命名", isPresented: $renaming) {
             TextField(recording.displayTitle, text: $draftTitle)
@@ -248,7 +272,7 @@ struct RecordingDetailView: View {
         }
         .confirmationDialog("删除这条记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                context.delete(recording)
+                context.deleteRecording(recording)
                 try? context.save()
                 dismiss()
             }
@@ -259,7 +283,7 @@ struct RecordingDetailView: View {
 
     /// 这条记录里的说话人一览：点一下进入核对
     private func speakerBar(_ speakers: SpeakerDirectory) -> some View {
-        let profiles = recording.speakerProfiles
+        let profiles = voice?.speakerProfiles ?? []
         return VStack(alignment: .leading, spacing: 10) {
             Text("说话人 · 点一下核对、起名字")
                 .font(.caption.weight(.semibold))
@@ -269,7 +293,7 @@ struct RecordingDetailView: View {
                     ForEach(speakers.ids, id: \.self) { id in
                         let profile = profiles.first { $0.id == id }
                         Button {
-                            editingSpeaker = EditingSpeaker(id: id)
+                            edit(speaker: id)
                         } label: {
                             HStack(spacing: 8) {
                                 SpeakerTag(

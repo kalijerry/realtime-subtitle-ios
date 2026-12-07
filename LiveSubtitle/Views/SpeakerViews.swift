@@ -141,6 +141,7 @@ struct VoiceprintLibraryView: View {
 
 struct SpeakerEditSheet: View {
     @Bindable var recording: Recording
+    @Bindable var voice: RecordingVoice
     let speakerID: Int
 
     @Environment(\.dismiss) private var dismiss
@@ -151,8 +152,8 @@ struct SpeakerEditSheet: View {
     @State private var linkedID: UUID?
     @State private var saveToLibrary = true
 
-    private var directory: SpeakerDirectory { recording.transcript.speakers }
-    private var profile: SpeakerProfile? { recording.speakerProfiles.first { $0.id == speakerID } }
+    private var directory: SpeakerDirectory { recording.transcript(with: voice).speakers }
+    private var profile: SpeakerProfile? { voice.speakerProfiles.first { $0.id == speakerID } }
     private var slot: Int { directory.slot(for: speakerID) ?? 0 }
 
     /// 声纹库按与这位说话人的相似度排序
@@ -232,7 +233,7 @@ struct SpeakerEditSheet: View {
                     Section {
                         ForEach(others, id: \.self) { other in
                             Button {
-                                recording.merge(speaker: speakerID, into: other)
+                                recording.merge(speaker: speakerID, into: other, voice: voice)
                                 try? context.save()
                                 dismiss()
                             } label: {
@@ -282,7 +283,7 @@ struct SpeakerEditSheet: View {
                 voiceprintID = voiceprint.id
             }
         }
-        recording.updateSpeaker(speakerID, name: trimmed.isEmpty ? nil : trimmed, voiceprintID: voiceprintID)
+        voice.updateSpeaker(speakerID, name: trimmed.isEmpty ? nil : trimmed, voiceprintID: voiceprintID)
         try? context.save()
         dismiss()
     }
