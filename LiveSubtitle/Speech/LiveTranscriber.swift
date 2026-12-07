@@ -276,10 +276,11 @@ final class LiveTranscriber {
         speakerTask = Task { [weak self] in
             await diarizer.reset(library: library)
             // 模型还在下载时，句子先排队；下载好后按顺序补上标注
-            guard let models = try? await modelTask.value else { return }
+            guard let models = try? await modelTask.value,
+                  let embedder = try? CampPlusEmbedder(models: models) else { return }
             for await job in stream {
                 if Task.isCancelled { break }
-                guard let assignment = await diarizer.assign(samples: job.samples, models: models) else { continue }
+                guard let assignment = await diarizer.assign(samples: job.samples, embedder: embedder) else { continue }
                 self?.apply(assignment, to: job.segmentID)
             }
         }
