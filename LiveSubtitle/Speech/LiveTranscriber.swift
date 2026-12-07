@@ -316,10 +316,30 @@ final class LiveTranscriber {
         speakerJobs = nil
         if speakerModel.state == .ready {
             await speakerTask?.value
+            await reclusterSpeakers()
         } else {
             speakerTask?.cancel()
         }
         speakerTask = nil
+    }
+
+    /// 停止后用全部句子的声纹整体重聚类一次，修正录音中早期分错的说话人（见 SpeakerReclusterer）。
+    private func reclusterSpeakers() async {
+        let embeddings = Dictionary(segmentEmbeddings.map { ($0.segmentID, $0.floats) }, uniquingKeysWith: { a, _ in a })
+        let items = segments.map {
+            SpeakerReclusterer.Item(id: $0.id, seconds: $0.end - $0.start, embedding: embeddings[$0.id], speaker: $0.speaker)
+        }
+        let previous = speakerProfiles
+        let library = knownVoices.filter { $0.vector.count == VoiceVector.dimension }
+        guard let result = await Task.detached(priority: .userInitiated, operation: {
+            SpeakerReclusterer.run(items, previous: previous, library: library)
+        }).value else { return }
+        var updated = segments
+        for i in updated.indices {
+            if let label = result.labels[updated[i].id] { updated[i].speaker = label }
+        }
+        speakerProfiles = result.profiles
+        if updated != segments { segments = updated }
     }
 
     private func updateLevel(_ level: Float) {

@@ -57,6 +57,7 @@ struct SubtitleBench {
         var end: Double
         var text: String
         var speaker: Int?
+        var embedding: [Float]?
     }
 
     static func diarize(wav: String, segments path: String, prefix: String, session: String) async throws {
@@ -75,6 +76,7 @@ struct SubtitleBench {
         await diarizer.reset(library: [])
 
         let rate = Double(CampPlusEmbedder.sampleRate)
+        let ids = segments.map { _ in UUID() }
         var windows = 0
         var embedSeconds = 0.0
         var slowest = 0.0
@@ -101,7 +103,22 @@ struct SubtitleBench {
                 }
             }
             segments[i].speaker = assignment.speaker
+            segments[i].embedding = assignment.embedding
         }
+
+        // 停止后的整体重聚类（与 App 的 LiveTranscriber.reclusterSpeakers 相同）
+        let items = segments.enumerated().map { index, s in
+            SpeakerReclusterer.Item(id: ids[index], seconds: s.end - s.start, embedding: s.embedding, speaker: s.speaker)
+        }
+        let reclusterStart = clock.now
+        let reclustered = SpeakerReclusterer.run(items, previous: [], library: [])
+        let reclusterElapsed = clock.now - reclusterStart
+        var finalRTTM = ""
+        for (index, s) in segments.enumerated() {
+            let label = reclustered?.labels[ids[index]] ?? s.speaker
+            finalRTTM += String(format: "SPEAKER %@ 1 %.3f %.3f <NA> <NA> %@ <NA> <NA>\n", session, s.start, s.end - s.start, label.map { "spk\($0)" } ?? "unknown")
+        }
+        try finalRTTM.write(toFile: prefix + ".final.rttm", atomically: true, encoding: .utf8)
 
         var rttm = ""
         var tsv = ""
@@ -112,6 +129,14 @@ struct SubtitleBench {
         }
         try rttm.write(toFile: prefix + ".rttm", atomically: true, encoding: .utf8)
         try tsv.write(toFile: prefix + ".tsv", atomically: true, encoding: .utf8)
+        // 每句的声纹，供 bench/sweep.py 离线试验聚类算法：开始\t结束\t192 个数（逗号分隔）
+        var emb = ""
+        // 太短没有声纹的句子第三列为空（App 里它们跟随上一位说话人）
+        for s in segments {
+            let vector = s.embedding.map { $0.map { String(format: "%.5f", $0) }.joined(separator: ",") } ?? ""
+            emb += String(format: "%.3f\t%.3f\t", s.start, s.end) + vector + "\n"
+        }
+        try emb.write(toFile: prefix + ".emb.tsv", atomically: true, encoding: .utf8)
 
         let stats: [String: Any] = [
             "segments": segments.count,
@@ -120,6 +145,8 @@ struct SubtitleBench {
             "audio_seconds": Double(audio.count) / rate,
             "embed_seconds": embedSeconds,
             "slowest_segment_ms": slowest * 1000,
+            "final_speakers": reclustered.map { Set($0.labels.values).count } ?? -1,
+            "recluster_ms": Double(reclusterElapsed.components.attoseconds) / 1e15 + Double(reclusterElapsed.components.seconds) * 1000,
             "peak_rss_mb": peakRSSMegabytes(),
         ]
         let json = try JSONSerialization.data(withJSONObject: stats, options: [.sortedKeys])

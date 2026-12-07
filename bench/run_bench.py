@@ -153,7 +153,8 @@ def run(data, binary, out, locale):
     data, out = Path(data), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     meta = json.loads((data / "sessions.json").read_text())
-    der = {mode: {c: DiarizationErrorRate(collar=c, skip_overlap=False) for c in (0.25, 0.0)} for mode in ("oracle", "asr")}
+    der = {mode: {c: DiarizationErrorRate(collar=c, skip_overlap=False) for c in (0.25, 0.0)}
+           for mode in ("oracle", "oracle_final", "asr", "asr_final")}
     cer_edits = cer_total = 0
     per_session, perf = [], {"oracle": [], "asr": [], "transcribe": []}
     asr_ok = True
@@ -174,6 +175,11 @@ def run(data, binary, out, locale):
         perf["oracle"].append(stats)
         row["oracle_der"] = DiarizationErrorRate(collar=0.25, skip_overlap=False)(ref, hyp)
         row["oracle_speakers"] = stats["speakers"]
+        final = load_rttm(f"{prefix}.final.rttm")
+        for c, metric in der["oracle_final"].items():
+            metric(ref, final)
+        row["oracle_final_der"] = DiarizationErrorRate(collar=0.25, skip_overlap=False)(ref, final)
+        row["oracle_final_speakers"] = stats.get("final_speakers")
 
         # 2) SpeechTranscriber 真实管线：CER + DER
         if asr_ok:
@@ -199,6 +205,10 @@ def run(data, binary, out, locale):
                 stats = json.loads(Path(f"{prefix}.json").read_text())
                 perf["asr"].append(stats)
                 row["asr_der"] = DiarizationErrorRate(collar=0.25, skip_overlap=False)(ref, hyp)
+                final = load_rttm(f"{prefix}.final.rttm")
+                for c, metric in der["asr_final"].items():
+                    metric(ref, final)
+                row["asr_final_der"] = DiarizationErrorRate(collar=0.25, skip_overlap=False)(ref, final)
                 row["asr_speakers"] = stats["speakers"]
         per_session.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
@@ -217,12 +227,15 @@ def run(data, binary, out, locale):
         if "windows" in items[0]:
             res["windows_per_minute"] = sum(i["windows"] for i in items) / (audio / 60)
             res["slowest_segment_ms"] = max(i["slowest_segment_ms"] for i in items)
+            res["recluster_ms_max"] = max(i.get("recluster_ms", 0) for i in items)
         return res
 
     results = {
         "dataset": f"AliMeeting Eval 远场第 0 通道，{len(meta['sessions'])} 场 × 前 {meta['minutes']} 分钟",
         "der_oracle": {"collar_0.25": total("oracle", 0.25), "collar_0": total("oracle", 0.0)},
+        "der_oracle_final": {"collar_0.25": total("oracle_final", 0.25), "collar_0": total("oracle_final", 0.0)},
         "der_asr": {"collar_0.25": total("asr", 0.25), "collar_0": total("asr", 0.0)},
+        "der_asr_final": {"collar_0.25": total("asr_final", 0.25), "collar_0": total("asr_final", 0.0)},
         "cer_asr": cer_edits / cer_total if cer_total else None,
         "perf": {k: perf_summary(v) for k, v in perf.items()},
         "sessions": per_session,
@@ -253,8 +266,10 @@ def summary_markdown(r):
         "",
         "| 指标 | 数值 |",
         "| --- | --- |",
-        f"| DER，参考句子边界（collar 0.25 s / 0 s） | {pct(r['der_oracle']['collar_0.25'])} / {pct(r['der_oracle']['collar_0'])} |",
+        f"| DER 录音中，参考句子边界（collar 0.25 s / 0 s） | {pct(r['der_oracle']['collar_0.25'])} / {pct(r['der_oracle']['collar_0'])} |",
+        f"| DER 停止后重聚类，参考句子边界（collar 0.25 s / 0 s） | {pct(r['der_oracle_final']['collar_0.25'])} / {pct(r['der_oracle_final']['collar_0'])} |",
         f"| DER，SpeechTranscriber 切句（collar 0.25 s / 0 s） | {pct(r['der_asr']['collar_0.25'])} / {pct(r['der_asr']['collar_0'])} |",
+        f"| DER 停止后重聚类，SpeechTranscriber 切句 | {pct(r['der_asr_final']['collar_0.25'])} / {pct(r['der_asr_final']['collar_0'])} |",
         f"| CER，SpeechTranscriber | {pct(r['cer_asr'])} |",
     ]
     if p.get("oracle"):
@@ -263,6 +278,7 @@ def summary_markdown(r):
             f"| 声纹 + 聚类 RTF（CPU） | {num(o['rtf'], '{:.4f}')} |",
             f"| 声纹推理窗口数 / 分钟音频 | {num(o['windows_per_minute'])} |",
             f"| 单句最慢耗时 | {num(o['slowest_segment_ms'])} ms |",
+            f"| 停止后重聚类最慢耗时（Mac） | {num(o.get('recluster_ms_max'))} ms |",
             f"| 说话人区分进程峰值内存 | {num(o['peak_rss_mb'])} MB |",
         ]
     if p.get("transcribe"):
@@ -271,11 +287,11 @@ def summary_markdown(r):
             f"| 转写 RTF | {num(t['rtf'], '{:.3f}')} |",
             f"| 转写进程峰值内存 | {num(t['peak_rss_mb'])} MB |",
         ]
-    lines += ["", "| 会议 | 实际人数 | 识别人数（参考切句） | DER（参考切句） | 识别人数（ASR 切句） | DER（ASR 切句） | CER |",
+    lines += ["", "| 会议 | 实际人数 | 录音中人数 | 录音中 DER | 重聚类后人数 | 重聚类后 DER | CER |",
               "| --- | --- | --- | --- | --- | --- | --- |"]
     for s in r["sessions"]:
         lines.append(f"| {s['session']} | {s['ref_speakers']} | {s.get('oracle_speakers', '—')} | {pct(s.get('oracle_der'))} | "
-                     f"{s.get('asr_speakers', '—')} | {pct(s.get('asr_der'))} | {pct(s.get('cer'))} |")
+                     f"{s.get('oracle_final_speakers', '—')} | {pct(s.get('oracle_final_der'))} | {pct(s.get('cer'))} |")
     lines.append("")
     lines.append("峰值内存是 Mac 上命令行进程的数字，含模型加载，仅用于前后对比；iPhone 上的实际内存以真机为准。")
     return "\n".join(lines) + "\n"
