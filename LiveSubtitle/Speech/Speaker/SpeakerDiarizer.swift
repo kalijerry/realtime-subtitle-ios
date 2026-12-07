@@ -58,7 +58,9 @@ actor SpeakerDiarizer {
             return lastSpeaker.map { Assignment(speaker: $0, profiles: profiles) }
         }
         let clipped = seconds > maxSeconds ? Array(samples.prefix(Int(maxSeconds * SpeakerAudioBuffer.sampleRate))) : samples
-        guard let embedding = try? Self.embed(clipped, models: models) else {
+        // Core ML 的输入输出是 ObjC 对象，放进 autoreleasepool 及时释放，长时间录音内存不涨
+        let embedding: [Float]? = autoreleasepool { try? Self.embed(clipped, models: models) }
+        guard let embedding else {
             return lastSpeaker.map { Assignment(speaker: $0, profiles: profiles) }
         }
         let weight = min(seconds, maxSeconds)

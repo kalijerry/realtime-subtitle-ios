@@ -144,7 +144,11 @@ struct ContentView: View {
             context.insert(recording)
             currentRecording = recording
         }
-        recording.update(with: transcript, embeddings: transcriber.segmentEmbeddings)
+        recording.update(with: transcript)
+        if !transcriber.speakerProfiles.isEmpty, let voice = context.voice(for: recording, create: true) {
+            voice.speakerProfiles = transcriber.speakerProfiles
+            voice.segmentEmbeddings = transcriber.segmentEmbeddings
+        }
         try? context.save()
     }
 
@@ -167,7 +171,7 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: [Recording.self, Voiceprint.self], inMemory: true)
+        .modelContainer(for: [Recording.self, RecordingVoice.self, Voiceprint.self], inMemory: true)
 }
 
 private extension View {
