@@ -214,11 +214,11 @@ def main():
         if cut:
             short[sid] = (cut, ref.crop(Segment(0, 180)))
     candidates = [
-        ("现行 0.4 / 20s", dict(threshold=0.4, min_cluster_seconds=20)),
+        ("旧 0.4 / 20s", dict(threshold=0.4, min_cluster_seconds=20)),
         ("0.5 / 40s", dict(threshold=0.5, min_cluster_seconds=40)),
         ("0.5 / min(40s, 5%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.05)),
         ("0.5 / min(40s, 7%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.07)),
-        ("0.5 / min(40s, 10%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.1)),
+        ("现行 0.5 / min(40s, 10%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.1)),
         ("0.5 / min(60s, 7%)", dict(threshold=0.5, min_cluster_seconds=60, min_cluster_ratio=0.07)),
     ]
     lines += ["", "### 短录音（每场前 3 分钟）", "",

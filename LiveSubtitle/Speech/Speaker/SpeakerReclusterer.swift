@@ -21,10 +21,13 @@ enum SpeakerReclusterer {
         var profiles: [SpeakerProfile]
     }
 
-    /// 平均链接相似度低于这个值就停止合并（bench/sweep.py 在 AliMeeting 上选出）
-    static let threshold: Float = 0.4
-    /// 总时长短于这个值的簇不算独立说话人，并入最像的人
-    static let minClusterSeconds: Double = 20
+    /// 平均链接相似度低于这个值就停止合并。
+    /// bench/sweep.py 在 AliMeeting Eval（8 场）和留出 Test（20 场）上一起选出；只看 Eval 选的 0.4 在 Test 上过拟合。
+    static let threshold: Float = 0.5
+    /// 总时长短于 min(minClusterSeconds, 全部语音 × minClusterRatio) 的簇不算独立说话人，并入最像的人。
+    /// 门槛随录音长短缩放：固定 40 秒在 3 分钟的短录音里会把说话少的人吞掉。
+    static let minClusterSeconds: Double = 40
+    static let minClusterRatio: Double = 0.1
     /// 句子太多时不做，保留在线结果（相似度矩阵 n² 个 Float：1000 句约 4 MB；计算量约 n³/2，1000 句约 1 秒）
     static let maxItems = 1000
 
@@ -120,11 +123,12 @@ enum SpeakerReclusterer {
         return members.filter { !$0.isEmpty }
     }
 
-    /// 短于 minClusterSeconds 的簇逐句并入最像的大簇
+    /// 短于门槛（见 minClusterSeconds）的簇逐句并入最像的大簇
     static func absorbSmall(_ groups: [[Int]], vectors: [[Float]], durations: [Double]) -> [[Int]] {
         guard groups.count > 1 else { return groups }
         let total = groups.map { $0.reduce(0) { $0 + durations[$1] } }
-        var big = groups.indices.filter { total[$0] >= minClusterSeconds }
+        let minSeconds = min(minClusterSeconds, durations.reduce(0, +) * minClusterRatio)
+        var big = groups.indices.filter { total[$0] >= minSeconds }
         if big.isEmpty, let longest = total.indices.max(by: { total[$0] < total[$1] }) { big = [longest] }
         var result = big.map { groups[$0] }
         let centroids = result.map { centroid($0, vectors: vectors, durations: durations) }
