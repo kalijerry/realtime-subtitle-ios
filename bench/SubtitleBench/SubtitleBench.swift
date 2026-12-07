@@ -26,6 +26,16 @@ struct SubtitleBench {
             case "models":
                 _ = try await loadModels()
                 print(CampPlusDownloader.directory.path)
+                // 这台机器上 Core ML 能用的计算设备（GitHub 的 Mac 虚拟机可能没有神经引擎）
+                let devices = MLComputeDevice.allComputeDevices.map { device -> String in
+                    switch device {
+                    case .cpu: return "CPU"
+                    case .gpu: return "GPU"
+                    case .neuralEngine(let ane): return "神经引擎(\(ane.totalCoreCount) 核)"
+                    @unknown default: return "未知"
+                    }
+                }
+                print("计算设备：" + devices.joined(separator: ", "))
             case "diarize" where args.count == 5:
                 try await diarize(wav: args[1], segments: args[2], prefix: args[3], session: args[4])
             case "transcribe" where args.count == 4:
@@ -47,7 +57,12 @@ struct SubtitleBench {
             fputs("下载 CAM++ 模型…\n", stderr)
             try await CampPlusDownloader.download { _ in }
         }
-        return try CampPlusModels.load(from: CampPlusDownloader.directory)
+        return try CampPlusModels.load(from: CampPlusDownloader.directory, computeUnits: computeUnits)
+    }
+
+    /// 环境变量 BENCH_COMPUTE_UNITS=ane 时声纹模型用 CPU + 神经引擎，默认与 App 相同只用 CPU
+    static var computeUnits: MLComputeUnits {
+        ProcessInfo.processInfo.environment["BENCH_COMPUTE_UNITS"] == "ane" ? .cpuAndNeuralEngine : .cpuOnly
     }
 
     // MARK: 说话人区分
@@ -148,6 +163,7 @@ struct SubtitleBench {
             "final_speakers": reclustered.map { Set($0.labels.values).count } ?? -1,
             "recluster_ms": Double(reclusterElapsed.components.attoseconds) / 1e15 + Double(reclusterElapsed.components.seconds) * 1000,
             "peak_rss_mb": peakRSSMegabytes(),
+            "compute_units": computeUnits == .cpuOnly ? "cpu" : "ane",
         ]
         let json = try JSONSerialization.data(withJSONObject: stats, options: [.sortedKeys])
         try json.write(to: URL(fileURLWithPath: prefix + ".json"))

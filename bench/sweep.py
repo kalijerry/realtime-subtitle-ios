@@ -94,7 +94,7 @@ def online(rows, same=0.7, new=0.5, merge=0.75, min_new=3, max_speakers=8, middl
 
 # ---------- 录音结束后整体重聚类 ----------
 
-def ahc(rows, threshold=0.5, min_cluster_seconds=0.0):
+def ahc(rows, threshold=0.5, min_cluster_seconds=0.0, min_cluster_ratio=None):
     """平均链接层次聚类（余弦相似度），相似度低于阈值停止合并。
     短于 min_cluster_seconds 的小簇并入最像的大簇。"""
     idx = [i for i, r in enumerate(rows) if r[2] is not None]
@@ -124,6 +124,9 @@ def ahc(rows, threshold=0.5, min_cluster_seconds=0.0):
         C[b, :] = -np.inf
         C[:, b] = -np.inf
     groups = [clusters[k] for k in np.flatnonzero(alive)]
+    if min_cluster_ratio is not None:
+        # 小簇门槛随录音长短缩放：短录音里说话少的人也能保留
+        min_cluster_seconds = min(min_cluster_seconds, min_cluster_ratio * dur.sum())
     if min_cluster_seconds > 0 and len(groups) > 1:
         big = [g for g in groups if dur[g].sum() >= min_cluster_seconds] or [max(groups, key=lambda g: dur[g].sum())]
         small = [g for g in groups if not any(g is b for b in big)]
@@ -184,6 +187,9 @@ def main():
     for t, m in itertools.product([0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7], [0, 10, 20, 40]):
         d, per = score(sessions, ahc, threshold=t, min_cluster_seconds=m)
         results.append((f"ahc threshold={t} min_cluster={m}s", d, per))
+    for t, m, r in itertools.product([0.45, 0.5, 0.55], [30, 40, 60], [0.05, 0.07, 0.1]):
+        d, per = score(sessions, ahc, threshold=t, min_cluster_seconds=m, min_cluster_ratio=r)
+        results.append((f"ahc threshold={t} min_cluster=min({m}s, {r:.0%} 语音)", d, per))
 
     def count_error(per):
         return sum(abs(v[1] - v[2]) for v in per.values()) / len(per)
@@ -193,12 +199,32 @@ def main():
     lines = ["## 聚类扫参（参考切句，collar 0.25 s，含重叠）", "",
              f"现行在线聚类：DER {base * 100:.2f}%（应与 run_bench 的 oracle 结果一致，用来验证 Python 复刻）", "",
              "| 排名 | 方案 | DER | 人数误差 | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- | --- |"]
-    for rank, (name, d, per) in enumerate(results[:15], 1):
+    for rank, (name, d, per) in enumerate(results[:25], 1):
         cells = " ".join(f"{v[0] * 100:.0f}%({v[1]}/{v[2]})" for v in per.values())
         lines.append(f"| {rank} | {name} | {d * 100:.2f}% | {count_error(per):.2f} | {cells} |")
     lines += ["", "### 在线聚类：人数最准的参数（录音中实时显示用）", "",
               "| 方案 | DER | 人数误差 | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- |"]
     for name, d, per in by_count:
+        cells = " ".join(f"{v[0] * 100:.0f}%({v[1]}/{v[2]})" for v in per.values())
+        lines.append(f"| {name} | {d * 100:.2f}% | {count_error(per):.2f} | {cells} |")
+    # 短录音：只取前 3 分钟（模拟日常短会/聊天），看小簇门槛会不会把说话少的人吞掉
+    short = {}
+    for sid, (rows, ref) in sessions.items():
+        cut = [r for r in rows if r[1] <= 180]
+        if cut:
+            short[sid] = (cut, ref.crop(Segment(0, 180)))
+    candidates = [
+        ("旧 0.4 / 20s", dict(threshold=0.4, min_cluster_seconds=20)),
+        ("0.5 / 40s", dict(threshold=0.5, min_cluster_seconds=40)),
+        ("0.5 / min(40s, 5%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.05)),
+        ("0.5 / min(40s, 7%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.07)),
+        ("现行 0.5 / min(40s, 10%)", dict(threshold=0.5, min_cluster_seconds=40, min_cluster_ratio=0.1)),
+        ("0.5 / min(60s, 7%)", dict(threshold=0.5, min_cluster_seconds=60, min_cluster_ratio=0.07)),
+    ]
+    lines += ["", "### 短录音（每场前 3 分钟）", "",
+              "| 方案 | DER | 人数误差 | 各场 DER（识别/实际人数） |", "| --- | --- | --- | --- |"]
+    for name, kw in candidates:
+        d, per = score(short, ahc, **kw)
         cells = " ".join(f"{v[0] * 100:.0f}%({v[1]}/{v[2]})" for v in per.values())
         lines.append(f"| {name} | {d * 100:.2f}% | {count_error(per):.2f} | {cells} |")
     best_online = next(r for r in results if r[0].startswith("online"))
