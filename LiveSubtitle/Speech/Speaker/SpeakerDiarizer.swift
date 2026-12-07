@@ -18,12 +18,14 @@ actor SpeakerDiarizer {
         var profiles: [SpeakerProfile] = []
     }
 
-    /// 声纹余弦相似度阈值。CAM++ 中文模型同一人约 0.8，不同人约 0.25。
-    private let sameSpeaker: Float = 0.5
-    private let newSpeaker: Float = 0.32
-    private let mergeSpeakers: Float = 0.62
-    /// 太短的话（“嗯”“对”）声纹不可靠：不单独开新说话人
-    private let minSecondsForNewSpeaker: Double = 1.2
+    /// 声纹余弦相似度阈值，由 bench/sweep.py 在 AliMeeting 中文会议评测集上选出
+    /// （旧值 0.5 / 0.32 / 0.62 / 1.2 秒在远场 4 人会议里常把几个人并成一个，DER 30.4% → 16.4%，人数平均误差 0.5）。
+    /// 停止录音后还会整体重聚类一次（SpeakerReclusterer）。
+    private let sameSpeaker: Float = 0.7
+    private let newSpeaker: Float = 0.5
+    private let mergeSpeakers: Float = 0.75
+    /// 太短的话（“嗯”“对”）声纹不可靠：至少 3 秒才单独开新说话人
+    private let minSecondsForNewSpeaker: Double = 3
     /// 积累到这么多语音后才去声纹库里认人
     private let minSecondsForRecognition: Double = 2.0
     /// 一句话在聚类里的权重上限（秒）：再长的句子也不压过其他句子太多

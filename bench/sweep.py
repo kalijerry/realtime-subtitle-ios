@@ -37,7 +37,7 @@ def norm(v):
 
 # ---------- App 的在线聚类（与 SpeakerDiarizer.swift 一致） ----------
 
-def online(rows, same=0.5, new=0.32, merge=0.62, min_new=1.2, max_speakers=8, middle_rate=0.25):
+def online(rows, same=0.7, new=0.5, merge=0.75, min_new=3, max_speakers=8, middle_rate=0.25):
     clusters = []  # dict(id, vec, seconds, weight)
     labels = [None] * len(rows)
     next_id, last = 0, None
