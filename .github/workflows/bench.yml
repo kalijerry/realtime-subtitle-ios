@@ -97,9 +97,10 @@ jobs:
         working-directory: bench
         run: python sweep.py --data data --out out
 
-      # 声纹模型挪到神经引擎能否省电：看声纹是否一致、DER 是否变差
+      # 声纹模型挪到神经引擎能否省电：看声纹是否一致、DER 是否变差。
+      # GitHub 的 Mac 虚拟机只有 CPU 和 GPU（2026-12 实测），Core ML 会退回 CPU，结果没有参考价值，所以只在手动触发时跑。
       - name: 神经引擎对照
-        if: matrix.set == 'eval'
+        if: matrix.set == 'eval' && github.event_name == 'workflow_dispatch'
         env:
           BENCH_COMPUTE_UNITS: ane
         run: |
