@@ -23,11 +23,22 @@ concurrency:
 
 jobs:
   bench:
-    name: 中文会议评测
+    name: 中文会议评测（${{ matrix.label }}）
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Eval 8 场：参数都在这上面调
+          - set: eval
+            label: 评测集
+          # Test 20 场：只做留出验证，看参数有没有过拟合，不拿来调参
+          - set: test
+            label: 留出测试集
     env:
       MINUTES: ${{ inputs.minutes || '10' }}
+      SET: ${{ matrix.set }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,7 +76,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bench/data
-          key: alimeeting-eval-far0-${{ env.MINUTES }}min-v1
+          key: alimeeting-${{ matrix.set }}-far0-${{ env.MINUTES }}min-v1
 
       - name: 缓存声纹模型
         uses: actions/cache@v4
@@ -73,8 +84,8 @@ jobs:
           path: ~/Library/Application Support/SpeakerModels
           key: campplus-${{ hashFiles('LiveSubtitle/Speech/Speaker/SpeakerModelStore.swift') }}
 
-      - name: 准备数据（首次约 3.4 GB 下载，之后走缓存）
-        run: python bench/run_bench.py prepare --data bench/data --minutes "$MINUTES"
+      - name: 准备数据（首次要下载几 GB，之后走缓存）
+        run: python bench/run_bench.py prepare --data bench/data --minutes "$MINUTES" --set "$SET"
 
       - name: 下载声纹模型
         run: build/subtitle-bench models
@@ -86,9 +97,20 @@ jobs:
         working-directory: bench
         run: python sweep.py --data data --out out
 
+      # 声纹模型挪到神经引擎能否省电：看声纹是否一致、DER 是否变差
+      - name: 神经引擎对照
+        if: matrix.set == 'eval'
+        env:
+          BENCH_COMPUTE_UNITS: ane
+        run: |
+          python bench/run_bench.py run --data bench/data --bin build/subtitle-bench --out bench/out-ane --oracle-only
+          python bench/compare_units.py --data bench/data --cpu bench/out --ane bench/out-ane
+
       - name: 上传结果
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bench-results
-          path: bench/out
+          name: bench-results-${{ matrix.set }}
+          path: |
+            bench/out
+            bench/out-ane

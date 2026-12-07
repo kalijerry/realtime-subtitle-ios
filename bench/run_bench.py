@@ -11,7 +11,7 @@
   3. 汇总 DER / CER / 说话人数 / 耗时 / 峰值内存，写 results.json 和 Markdown 表格。
 
 用法：
-  python3 bench/run_bench.py prepare --data bench/data --minutes 10
+  python3 bench/run_bench.py prepare --data bench/data --minutes 10 [--set test]
   python3 bench/run_bench.py run --data bench/data --bin build/subtitle-bench --out bench/out
 """
 
@@ -27,7 +27,11 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-EVAL_URL = "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Eval_Ali.tar.gz"
+DATA_URLS = {
+    # Eval：8 场，调参用；Test：20 场，只做留出验证，不拿来调参
+    "eval": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Eval_Ali.tar.gz",
+    "test": "https://speech-lab-share-data.oss-cn-shanghai.aliyuncs.com/AliMeeting/openlr/Test_Ali.tar.gz",
+}
 
 
 # ---------- 准备数据 ----------
@@ -57,7 +61,7 @@ def session_id(name):
     return "_".join(Path(name).stem.split("_")[:2])
 
 
-def prepare(data, minutes):
+def prepare(data, minutes, subset="eval"):
     import numpy as np
     import soundfile as sf
 
@@ -69,8 +73,8 @@ def prepare(data, minutes):
     limit = minutes * 60.0
     grids, sessions = {}, []
     tmp = Path(tempfile.mkdtemp())
-    print("下载并流式解压 AliMeeting Eval（只取远场）…", flush=True)
-    with urllib.request.urlopen(EVAL_URL) as resp, tarfile.open(fileobj=resp, mode="r|gz") as tar:
+    print(f"下载并流式解压 AliMeeting {subset}（只取远场）…", flush=True)
+    with urllib.request.urlopen(DATA_URLS[subset]) as resp, tarfile.open(fileobj=resp, mode="r|gz") as tar:
         for member in tar:
             if "_far/" not in member.name or not member.isfile():
                 continue
@@ -104,7 +108,7 @@ def prepare(data, minutes):
         with open(data / f"{sid}.oracle.tsv", "w") as f:
             for s, e, _, t in sorted(rows, key=lambda r: r[1]):
                 f.write(f"{s:.3f}\t{e:.3f}\t{t}\n")
-    (data / "sessions.json").write_text(json.dumps({"minutes": minutes, "sessions": sorted(sessions)}))
+    (data / "sessions.json").write_text(json.dumps({"set": subset, "minutes": minutes, "sessions": sorted(sessions)}))
 
 
 def parse_textgrid_bytes(raw):
@@ -146,7 +150,7 @@ def joined_text(tsv, text_col):
     return normalize("".join(t for _, t in sorted(rows)))
 
 
-def run(data, binary, out, locale):
+def run(data, binary, out, locale, oracle_only=False):
     from pyannote.metrics.diarization import DiarizationErrorRate
     from rapidfuzz.distance import Levenshtein
 
@@ -157,7 +161,7 @@ def run(data, binary, out, locale):
            for mode in ("oracle", "oracle_final", "asr", "asr_final")}
     cer_edits = cer_total = 0
     per_session, perf = [], {"oracle": [], "asr": [], "transcribe": []}
-    asr_ok = True
+    asr_ok = not oracle_only
 
     for sid in meta["sessions"]:
         wav = data / f"{sid}.wav"
@@ -231,7 +235,8 @@ def run(data, binary, out, locale):
         return res
 
     results = {
-        "dataset": f"AliMeeting Eval 远场第 0 通道，{len(meta['sessions'])} 场 × 前 {meta['minutes']} 分钟",
+        "compute_units": perf["oracle"][0].get("compute_units", "cpu") if perf["oracle"] else "cpu",
+        "dataset": f"AliMeeting {meta.get('set', 'eval').capitalize()} 远场第 0 通道，{len(meta['sessions'])} 场 × 前 {meta['minutes']} 分钟",
         "der_oracle": {"collar_0.25": total("oracle", 0.25), "collar_0": total("oracle", 0.0)},
         "der_oracle_final": {"collar_0.25": total("oracle_final", 0.25), "collar_0": total("oracle_final", 0.0)},
         "der_asr": {"collar_0.25": total("asr", 0.25), "collar_0": total("asr", 0.0)},
@@ -262,7 +267,7 @@ def summary_markdown(r):
     lines = [
         "## 实时字幕评测",
         "",
-        f"数据：{r['dataset']}。DER 含重叠部分。",
+        f"数据：{r['dataset']}。声纹模型计算设备：{'CPU + 神经引擎' if r.get('compute_units') == 'ane' else 'CPU'}。DER 含重叠部分。",
         "",
         "| 指标 | 数值 |",
         "| --- | --- |",
@@ -303,16 +308,18 @@ def main():
     p = sub.add_parser("prepare")
     p.add_argument("--data", default="bench/data")
     p.add_argument("--minutes", type=float, default=10)
+    p.add_argument("--set", choices=sorted(DATA_URLS), default="eval")
     r = sub.add_parser("run")
     r.add_argument("--data", default="bench/data")
     r.add_argument("--bin", default="build/subtitle-bench")
     r.add_argument("--out", default="bench/out")
     r.add_argument("--locale", default="zh-CN")
+    r.add_argument("--oracle-only", action="store_true", help="只跑参考切句的说话人区分，不跑转写")
     a = ap.parse_args()
     if a.cmd == "prepare":
-        prepare(a.data, a.minutes)
+        prepare(a.data, a.minutes, a.set)
     else:
-        run(a.data, a.bin, a.out, a.locale)
+        run(a.data, a.bin, a.out, a.locale, a.oracle_only)
 
 
 if __name__ == "__main__":
